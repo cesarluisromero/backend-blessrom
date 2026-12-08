@@ -170,6 +170,23 @@ class CommercialTest {
         assertEquals(Set.of(first.product,second.product),suggested.stream().map(item->(UUID)item.get("id")).collect(java.util.stream.Collectors.toSet()));
         assertTrue(((List<?>)catalog.list(false,0,20,"fresco",unrelated.category).get("items")).isEmpty());
     }
+    @Test void savedTagsRemainAvailableForOtherProducts() {
+        var product=fixture(1);
+        String tag="Fresco-"+UUID.randomUUID();
+        var tagged=new Api.Draft("Polo de prueba","Algodón",product.category,"https://example.com/polo.jpg",
+            List.of(new Api.Variant(product.sku,Map.of("talla","M","color","Azul"),new BigDecimal("50.00"),true)),
+            List.of(),List.of(tag));
+        catalog.edit(product.product,new Api.UpdateDraft(1,tagged));
+        assertTrue(catalog.adminTags().contains(tag));
+        catalog.edit(product.product,new Api.UpdateDraft(2,draft(product.category,product.sku,"50.00")));
+        assertTrue(catalog.adminTags().contains(tag));
+        var another=fixture(1);
+        var reused=new Api.Draft("Otro polo","Algodón",another.category,"https://example.com/otro.jpg",
+            List.of(new Api.Variant(another.sku,Map.of("talla","M","color","Azul"),new BigDecimal("50.00"),true)),
+            List.of(),List.of(tag));
+        var saved=catalog.edit(another.product,new Api.UpdateDraft(1,reused));
+        assertEquals(List.of(tag),((Map<?,?>)saved.get("draft")).get("tags"));
+    }
     @Test void unpublishedProductsAreNeverPublic() {
         String suffix=UUID.randomUUID().toString();
         UUID category=(UUID)catalog.createCategory(new Api.Category("Ropa","cat-"+suffix)).get("id");

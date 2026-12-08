@@ -27,13 +27,8 @@ public class CatalogService {
     }
     public List<Map<String,Object>> adminCategories() { return db.rows("SELECT * FROM categories ORDER BY display_order,name"); }
     public List<String> adminTags() {
-        return db.rows("""
-            SELECT DISTINCT ON (lower(tag.value)) tag.value
-            FROM products p LEFT JOIN product_revisions r ON r.id=p.published_revision
-            LEFT JOIN product_drafts d ON d.product_id=p.id
-            CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(COALESCE(d.content,r.content)->'tags','[]'::jsonb)) tag(value)
-            ORDER BY lower(tag.value),tag.value LIMIT 500
-            """).stream().map(row->row.get("value").toString()).toList();
+        return db.rows("SELECT label FROM product_tag_terms ORDER BY normalized_label")
+            .stream().map(row->row.get("label").toString()).toList();
     }
     public Map<String,Object> createCategory(Api.Category input) {
         UUID id=UUID.randomUUID();
@@ -172,7 +167,11 @@ public class CatalogService {
         for(String raw:draft.tags()) {
             String tag=Normalizer.normalize(raw.trim().replaceAll("\\s+"," "),Normalizer.Form.NFC);
             if(tag.isEmpty()||tag.length()>60) throw new Problem(400,"INVALID_PRODUCT_TAG","Cada etiqueta debe tener entre 1 y 60 caracteres.");
-            tags.putIfAbsent(tag.toLowerCase(Locale.ROOT),tag);
+            String normalizedLabel=tag.toLowerCase(Locale.ROOT);
+            if(!tags.containsKey(normalizedLabel)) {
+                db.execute("INSERT INTO product_tag_terms(normalized_label,label) VALUES(?,?) ON CONFLICT (normalized_label) DO NOTHING",normalizedLabel,tag);
+                tags.put(normalizedLabel,db.one("SELECT label FROM product_tag_terms WHERE normalized_label=?",normalizedLabel).get("label").toString());
+            }
         }
         var normalized=new Api.Draft(draft.name(),draft.description(),draft.categoryId(),draft.imageUrl(),variants,draft.collectionIds(),new ArrayList<>(tags.values()));
         db.execute("INSERT INTO product_drafts(product_id,content) VALUES(?,?::jsonb) ON CONFLICT(product_id) DO UPDATE SET content=EXCLUDED.content",productId,json.write(normalized));
