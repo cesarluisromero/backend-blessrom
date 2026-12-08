@@ -41,6 +41,7 @@ public class AdminResource {
     @Inject SecurityIdentity identity;
     @POST @Path("/categories") public Response category(@NotNull @Valid Api.Category input) { return Response.status(201).entity(catalog.createCategory(input)).build(); }
     @GET @Path("/categories") public Object categories() { return catalog.adminCategories(); }
+    @GET @Path("/product-tags") public Object productTags() { return catalog.adminTags(); }
     @GET @Path("/collections") public Object collections() { return catalog.collections(true); }
     @POST @Path("/collections") public Response collection(@NotNull @Valid Api.Collection input) { return Response.status(201).entity(catalog.createCollection(input)).build(); }
     @PUT @Path("/collections/{id}") public Object collection(@PathParam("id") UUID id,@NotNull @Valid CatalogManagement.CollectionEdit input) { return management.updateCollection(id,input); }

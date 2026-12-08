@@ -152,6 +152,24 @@ class CommercialTest {
         var request=new Api.CreateProduct("invalid-"+UUID.randomUUID(),draft(f.category,"BAD-"+UUID.randomUUID(),"-1"));
         given().contentType("application/json").body(request).post("/api/v1/admin/products").then().statusCode(400);
     }
+    @Test void publishedTagsFindAllMatchingProducts() {
+        var first=fixture(2);var second=fixture(1);var unrelated=fixture(1);
+        for(var product:List.of(first,second)) {
+            var tagged=new Api.Draft("Polo de prueba","Algodón",product.category,"https://example.com/polo.jpg",
+                List.of(new Api.Variant(product.sku,Map.of("talla","M","color","Azul"),new BigDecimal("50.00"),true)),
+                List.of(),List.of("cuello redondo","algodón","fresco","estampado"));
+            catalog.edit(product.product,new Api.UpdateDraft(1,tagged));
+            catalog.publish(product.product,2);
+        }
+        for(String query:List.of("fresco","algodon","estampado","cuello redondo")) {
+            var result=catalog.list(false,0,20,query,null);
+            @SuppressWarnings("unchecked") var items=(List<Map<String,Object>>)result.get("items");
+            assertEquals(Set.of(first.product,second.product),items.stream().map(item->(UUID)item.get("id")).collect(java.util.stream.Collectors.toSet()));
+        }
+        @SuppressWarnings("unchecked") var suggested=(List<Map<String,Object>>)catalog.suggestions("fresco").get("items");
+        assertEquals(Set.of(first.product,second.product),suggested.stream().map(item->(UUID)item.get("id")).collect(java.util.stream.Collectors.toSet()));
+        assertTrue(((List<?>)catalog.list(false,0,20,"fresco",unrelated.category).get("items")).isEmpty());
+    }
     @Test void unpublishedProductsAreNeverPublic() {
         String suffix=UUID.randomUUID().toString();
         UUID category=(UUID)catalog.createCategory(new Api.Category("Ropa","cat-"+suffix)).get("id");

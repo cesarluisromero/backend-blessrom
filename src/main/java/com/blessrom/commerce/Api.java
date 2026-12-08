@@ -32,8 +32,11 @@ public final class Api {
     public record Draft(@NotBlank @Size(max=180) String name, @NotNull @Size(max=5000) String description,
         @NotNull UUID categoryId, @Size(max=2000) @Pattern(regexp="https://[^\\s]+") String imageUrl,
         @NotNull @Size(min=1,max=50) List<@NotNull @Valid Variant> variants,
-        @Size(max=20) List<@NotNull UUID> collectionIds) {
-        public Draft(String name,String description,UUID categoryId,String imageUrl,List<Variant> variants){this(name,description,categoryId,imageUrl,variants,List.of());}
+        @Size(max=20) List<@NotNull UUID> collectionIds,
+        @Size(max=20) List<@NotBlank @Size(max=60) String> tags) {
+        public Draft { if(tags==null)tags=List.of(); }
+        public Draft(String name,String description,UUID categoryId,String imageUrl,List<Variant> variants){this(name,description,categoryId,imageUrl,variants,List.of(),List.of());}
+        public Draft(String name,String description,UUID categoryId,String imageUrl,List<Variant> variants,List<UUID> collectionIds){this(name,description,categoryId,imageUrl,variants,collectionIds,List.of());}
     }
     public record CreateProduct(@Size(max=120) @Pattern(regexp="[a-z0-9]+(?:-[a-z0-9]+)*") String slug,
         @NotNull @Valid Draft draft) {}

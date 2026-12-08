@@ -26,6 +26,15 @@ public class CatalogService {
         return db.rows("SELECT c.* FROM categories c WHERE c.active=true AND EXISTS ("+SELLABLE_PRODUCT+" AND r.content->>'categoryId' IN (WITH RECURSIVE descendants AS (SELECT c.id UNION SELECT child.id FROM categories child JOIN descendants d ON child.parent_id=d.id) SELECT id::text FROM descendants)) ORDER BY c.display_order,c.name");
     }
     public List<Map<String,Object>> adminCategories() { return db.rows("SELECT * FROM categories ORDER BY display_order,name"); }
+    public List<String> adminTags() {
+        return db.rows("""
+            SELECT DISTINCT ON (lower(tag.value)) tag.value
+            FROM products p LEFT JOIN product_revisions r ON r.id=p.published_revision
+            LEFT JOIN product_drafts d ON d.product_id=p.id
+            CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(COALESCE(d.content,r.content)->'tags','[]'::jsonb)) tag(value)
+            ORDER BY lower(tag.value),tag.value LIMIT 500
+            """).stream().map(row->row.get("value").toString()).toList();
+    }
     public Map<String,Object> createCategory(Api.Category input) {
         UUID id=UUID.randomUUID();
         String parentSlug=null;
@@ -159,7 +168,13 @@ public class CatalogService {
             }
             variants.add(variant);
         }
-        var normalized=new Api.Draft(draft.name(),draft.description(),draft.categoryId(),draft.imageUrl(),variants,draft.collectionIds());
+        var tags=new LinkedHashMap<String,String>();
+        for(String raw:draft.tags()) {
+            String tag=Normalizer.normalize(raw.trim().replaceAll("\\s+"," "),Normalizer.Form.NFC);
+            if(tag.isEmpty()||tag.length()>60) throw new Problem(400,"INVALID_PRODUCT_TAG","Cada etiqueta debe tener entre 1 y 60 caracteres.");
+            tags.putIfAbsent(tag.toLowerCase(Locale.ROOT),tag);
+        }
+        var normalized=new Api.Draft(draft.name(),draft.description(),draft.categoryId(),draft.imageUrl(),variants,draft.collectionIds(),new ArrayList<>(tags.values()));
         db.execute("INSERT INTO product_drafts(product_id,content) VALUES(?,?::jsonb) ON CONFLICT(product_id) DO UPDATE SET content=EXCLUDED.content",productId,json.write(normalized));
     }
     private String generatedSlug(String name) {
@@ -255,8 +270,8 @@ public class CatalogService {
             .append("JOIN variants vi ON vi.product_id=p.id AND vi.sku=v->>'sku' JOIN inventory i ON i.variant_id=vi.id WHERE ")
             .append(variant.sql());args.addAll(variant.args());
         if(query!=null&&!query.isBlank()) {
-            sql.append(" AND (r.content->>'name' ILIKE ? OR v->>'sku' ILIKE ?)");
-            args.add("%"+query.trim()+"%");args.add("%"+query.trim()+"%");
+            sql.append(" AND (r.content->>'name' ILIKE ? OR v->>'sku' ILIKE ? OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(r.content->'tags','[]'::jsonb)) product_tag(value) WHERE translate(lower(product_tag.value),'áéíóúüñ','aeiouun') LIKE translate(lower(?),'áéíóúüñ','aeiouun')))");
+            for(int n=0;n<3;n++)args.add("%"+query.trim()+"%");
         }
         sql.append(')');
         return new Filter(sql.toString(),args);
@@ -309,8 +324,8 @@ public class CatalogService {
         }
         String content="COALESCE(d.content,r.content)";
         if(query!=null&&!query.isBlank()) {
-            sql.append(" AND (").append(content).append("->>'name' ILIKE ? OR p.slug ILIKE ? OR EXISTS(SELECT 1 FROM variants v WHERE v.product_id=p.id AND v.sku ILIKE ?))");
-            for(int n=0;n<3;n++)args.add("%"+query.trim()+"%");
+            sql.append(" AND (").append(content).append("->>'name' ILIKE ? OR p.slug ILIKE ? OR EXISTS(SELECT 1 FROM variants v WHERE v.product_id=p.id AND v.sku ILIKE ?) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(COALESCE(").append(content).append("->'tags','[]'::jsonb)) product_tag(value) WHERE product_tag.value ILIKE ?))");
+            for(int n=0;n<4;n++)args.add("%"+query.trim()+"%");
         }
         if(category!=null&&!includeSubcategories){
             sql.append(" AND ").append(content).append("->>'categoryId'=?");
@@ -367,17 +382,23 @@ public class CatalogService {
               CASE WHEN lower(r.content->>'name')=lower(?) THEN 0
                    WHEN lower(r.content->>'name') LIKE lower(?) ESCAPE '\\' THEN 1
                    WHEN EXISTS (SELECT 1 FROM variants vx WHERE vx.product_id=p.id AND lower(vx.sku) LIKE lower(?) ESCAPE '\\') THEN 2
-                   ELSE 3 END AS rank
+                   WHEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(r.content->'tags','[]'::jsonb)) product_tag(value)
+                                WHERE translate(lower(product_tag.value),'áéíóúüñ','aeiouun')=translate(lower(?),'áéíóúüñ','aeiouun')) THEN 3
+                   WHEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(r.content->'tags','[]'::jsonb)) product_tag(value)
+                                WHERE translate(lower(product_tag.value),'áéíóúüñ','aeiouun') LIKE translate(lower(?),'áéíóúüñ','aeiouun') ESCAPE '\\') THEN 4
+                   ELSE 5 END AS rank
             FROM products p JOIN product_revisions r ON r.id=p.published_revision
             WHERE p.archived=false AND p.deleting=false
               AND (lower(r.content->>'name') LIKE lower(?) ESCAPE '\\'
-                   OR EXISTS (SELECT 1 FROM variants vx WHERE vx.product_id=p.id AND lower(vx.sku) LIKE lower(?) ESCAPE '\\'))
+                   OR EXISTS (SELECT 1 FROM variants vx WHERE vx.product_id=p.id AND lower(vx.sku) LIKE lower(?) ESCAPE '\\')
+                   OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(r.content->'tags','[]'::jsonb)) product_tag(value)
+                              WHERE translate(lower(product_tag.value),'áéíóúüñ','aeiouun') LIKE translate(lower(?),'áéíóúüñ','aeiouun') ESCAPE '\\'))
               AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.content->'variants') rv
                           JOIN variants v ON v.product_id=p.id AND v.sku=rv->>'sku'
                           JOIN inventory i ON i.variant_id=v.id
                           WHERE (rv->>'enabled')::boolean AND i.on_hand-i.reserved>0)
             ORDER BY rank,lower(r.content->>'name'),p.id LIMIT 6
-            """,term,prefix,prefix,pattern,pattern);
+            """,term,prefix,prefix,term,prefix,pattern,pattern,pattern);
         var ids=new LinkedHashSet<UUID>();
         for(var row:rows){var id=(UUID)row.get("id");ids.add(id);items.add(new LinkedHashMap<>(Map.of("id",id,"name",row.get("name"),"rank",row.get("rank"))));}
         if(items.size()<6 && term.length()>=4) {
@@ -412,6 +433,7 @@ public class CatalogService {
         var data=new LinkedHashMap<String,Object>();
         data.put("name",draft.name());data.put("description",draft.description());data.put("categoryId",draft.categoryId());data.put("imageUrl",draft.imageUrl());
         data.put("collectionIds",draft.collectionIds()==null?List.of():draft.collectionIds());
+        data.put("tags",draft.tags());
         var variants=new ArrayList<Map<String,Object>>();
         for(var v:draft.variants()) {
             if(publicOnly&&!v.enabled()) continue;
